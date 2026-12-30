@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<title>Джарвис</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#020b12;color:#bff4ff;font:16px -apple-system,sans-serif;height:100dvh;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 12px env(safe-area-inset-bottom)}
+header{display:flex;justify-content:space-between;align-items:center}
+button,input,textarea{font:inherit;color:inherit;background:#06202e;border:1px solid #1bd3ff66;border-radius:10px;padding:10px}
+#core{width:130px;height:130px;margin:6px auto;border-radius:50%;border:2px dashed #1bd3ff;box-shadow:0 0 30px #1bd3ff88,inset 0 0 30px #1bd3ff88;animation:spin 14s linear infinite;flex:none;padding:0;background:radial-gradient(circle,#bff4ff 0 8%,#1bd3ff44 30%,transparent 60%)}
+#core.busy{animation-duration:2s}
+#core.listen{border-color:#ffb000;box-shadow:0 0 40px #ffb000}
+@keyframes spin{to{transform:rotate(360deg)}}
+#log{flex:1;overflow:auto}
+.m{margin:8px 0;padding:10px;border-radius:10px;border:1px solid #1bd3ff33;white-space:pre-wrap;overflow-wrap:anywhere}
+.u{background:#0a2c3f;margin-left:40px}
+.m a,.m button{display:inline-block;margin:8px 8px 0 0;color:#ffd166}
+iframe{width:100%;height:320px;border:0;background:#fff;margin-top:8px}
+form{display:flex;gap:8px;padding:8px 0}
+#q{flex:1;min-width:0}
+dialog{background:#04141f;color:inherit;border:1px solid #1bd3ff;border-radius:14px;width:92vw}
+dialog input,dialog textarea{width:100%;margin:4px 0 12px}
+</style>
+</head>
+<body>
+<header><b>J.A.R.V.I.S.</b><button id="gear">Настройки</button></header>
+<button id="core" aria-label="Говорить"></button>
+<div id="log"></div>
+<form id="f"><input id="q" placeholder="Команда, сэр?" autocomplete="off"><button>➤</button></form>
+<dialog id="set">
+<label>Ключ OpenRouter<input id="key" type="password"></label>
+<label>Модель<input id="model"></label>
+<label>Названия ваших «Команд» через запятую<input id="cuts"></label>
+<label>Память<textarea id="mem" rows="5"></textarea></label>
+<button id="save">Сохранить</button> <button id="clear">Очистить чат</button>
+</dialog>
+<script>
+const $=id=>document.getElementById(id);
+const store={get:(k,d)=>{try{return localStorage.getItem(k)??d}catch{return d}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch{}}};
+let history=[],busy=false;
+try{history=JSON.parse(store.get('hist','[]'))}catch{}
+
+function el(tag,text,parent){const e=document.createElement(tag);if(text)e.textContent=text;parent.append(e);return e}
+function show(role,text){const d=el('div','',$('log'));d.className='m '+(role==='user'?'u':'');d.textContent=text;$('log').scrollTop=1e9;return d}
+function speak(t){if(!window.speechSynthesis)return;speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t.slice(0,600));u.lang='ru-RU';u.pitch=.85;
+const v=speechSynthesis.getVoices();const m=v.find(x=>/yuri|юрий/i.test(x.name))||v.find(x=>x.lang.startsWith('ru'));if(m)u.voice=m;speechSynthesis.speak(u)}
+
+function render(raw){
+ let text=raw;const cuts=[];let page=null;
+ text=text.replace(/<remember>([\s\S]*?)<\/remember>/g,(_,f)=>{store.set('mem',(store.get('mem','')+'\n'+f.trim()).trim());return ''});
+ text=text.replace(/<shortcut name="([^"]+)">([\s\S]*?)<\/shortcut>/g,(_,n,i)=>{cuts.push([n,i.trim()]);return ''});
+ text=text.replace(/```html\n([\s\S]*?)```/,(_,h)=>{page=h;return '[приложение ниже]'});
+ text=text.trim()||'Готово, сэр.';
+ const d=show('assistant',text);
+ for(const [n,i] of cuts){const a=el('a','▶ Запустить «'+n+'»'+(i?': '+i:''),d);a.href='shortcuts://run-shortcut?name='+encodeURIComponent(n)+'&input=text&text='+encodeURIComponent(i)}
+ if(page){const fr=el('iframe','',d);fr.sandbox='allow-scripts';fr.srcdoc=page;
+  const b=el('button','Скачать файл',d);b.onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([page],{type:'text/html'}));a.download='app.html';a.click()}}
+ return text;
+}
+
+async function ask(q){
+ if(busy||!q.trim())return;
+ const key=store.get('key','');
+ if(!key){$('set').showModal();return}
+ busy=true;$('core').className='busy';
+ show('user',q);history.push({role:'user',content:q});
+ const system=`Ты Джарвис: вежливый, краткий, с лёгкой иронией помощник, обращаешься "сэр". Отвечай по-русски.
+Сейчас: ${new Date().toLocaleString('ru-RU')}. Интернет-поиска у тебя нет, не выдумывай свежие факты.
+Память о пользователе:\n${store.get('mem','')}
+Чтобы запомнить факт, добавь <remember>факт</remember>.
+Доступные «Команды» iPhone: ${store.get('cuts','')||'нет'}. Чтобы предложить запуск, добавь <shortcut name="Название">входной текст</shortcut>. Пользователь запускает сам нажатием, не говори, что уже выполнено.
+Если просят сайт или приложение, дай один полный самодостаточный HTML в блоке \`\`\`html.`;
+ try{
+  const r=await fetch('https://openrouter.ai/api/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
+   body:JSON.stringify({model:store.get('model','openrouter/free'),messages:[{role:'system',content:system},...history.slice(-12)]})});
+  const j=await r.json();
+  const a=j.choices?.[0]?.message?.content;
+  if(!a)throw new Error(r.status===429?'Лимит запросов исчерпан, сэр.':j.error?.message||'Пустой ответ, попробуйте ещё раз.');
+  history.push({role:'assistant',content:a});store.set('hist',JSON.stringify(history.slice(-20)));
+  speak(render(a).replace('[приложение ниже]',''));
+ }catch(e){history.pop();show('assistant','Ошибка: '+e.message)}
+ busy=false;$('core').className='';$('log').scrollTop=1e9;
+}
+
+$('f').onsubmit=e=>{e.preventDefault();const q=$('q').value;$('q').value='';ask(q)};
+$('core').onclick=()=>{
+ const R=window.SpeechRecognition||window.webkitSpeechRecognition;
+ if(!R){show('assistant','Микрофон здесь недоступен. Используйте диктовку на клавиатуре.');$('q').focus();return}
+ speechSynthesis?.speak(new SpeechSynthesisUtterance(''));
+ const rec=new R();rec.lang='ru-RU';$('core').className='listen';
+ rec.onresult=e=>ask(e.results[0][0].transcript);
+ rec.onerror=()=>show('assistant','Не расслышал. Можно продиктовать через клавиатуру.');
+ rec.onend=()=>{if(!busy)$('core').className=''};
+ rec.start();
+};
+const fields=['key','model','cuts','mem'];
+$('gear').onclick=()=>{for(const f of fields)$(f).value=store.get(f,f==='model'?'openrouter/free':'');$('set').showModal()};
+$('save').onclick=()=>{for(const f of fields)store.set(f,$(f).value.trim());$('set').close()};
+$('clear').onclick=()=>{history=[];store.set('hist','[]');$('log').textContent='';$('set').close()};
+for(const m of history)m.role==='user'?show('user',m.content):show('assistant',m.content);
+</script>
+</body>
+</html>
