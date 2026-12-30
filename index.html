@@ -13,6 +13,7 @@ header{display:flex;justify-content:space-between;align-items:center}
 button,input,textarea{font:inherit;color:inherit;background:#06202e;border:1px solid #1bd3ff66;border-radius:10px;padding:10px}
 #core{width:130px;height:130px;margin:6px auto;border-radius:50%;border:2px dashed #1bd3ff;box-shadow:0 0 30px #1bd3ff88,inset 0 0 30px #1bd3ff88;animation:spin 14s linear infinite;flex:none;padding:0;background:radial-gradient(circle,#bff4ff 0 8%,#1bd3ff44 30%,transparent 60%)}
 #core.busy{animation-duration:2s}
+#core.talk{animation-duration:4s;box-shadow:0 0 50px #1bd3ff}
 #core.listen{border-color:#ffb000;box-shadow:0 0 40px #ffb000}
 @keyframes spin{to{transform:rotate(360deg)}}
 #log{flex:1;overflow:auto}
@@ -29,6 +30,7 @@ dialog input,dialog textarea{width:100%;margin:4px 0 12px}
 <body>
 <header><b>J.A.R.V.I.S.</b><button id="gear">Настройки</button></header>
 <button id="core" aria-label="Говорить"></button>
+<div id="status" style="text-align:center;opacity:.7;min-height:1.3em">Коснитесь круга для разговора</div>
 <div id="log"></div>
 <form id="f"><input id="q" placeholder="Команда, сэр?" autocomplete="off"><button>➤</button></form>
 <dialog id="set">
@@ -46,17 +48,54 @@ try{history=JSON.parse(store.get('hist','[]'))}catch{}
 
 function el(tag,text,parent){const e=document.createElement(tag);if(text)e.textContent=text;parent.append(e);return e}
 function show(role,text){const d=el('div','',$('log'));d.className='m '+(role==='user'?'u':'');d.textContent=text;$('log').scrollTop=1e9;return d}
-function speak(t){if(!window.speechSynthesis)return;speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t.slice(0,600));u.lang='ru-RU';u.pitch=.85;
-const v=speechSynthesis.getVoices();const m=v.find(x=>/yuri|юрий/i.test(x.name))||v.find(x=>x.lang.startsWith('ru'));if(m)u.voice=m;speechSynthesis.speak(u)}
-
+let voice=false,rec=null,speakId=0,misses=0;
+const R=window.SpeechRecognition||window.webkitSpeechRecognition;
+const synth=window.speechSynthesis;
+function state(c){$('core').className=c;$('status').textContent={listen:'Слушаю…',busy:'Думаю…',talk:'Говорю. Коснитесь круга, чтобы прервать'}[c]||(voice?'':'Коснитесь круга для разговора')}
+function hush(){speakId++;synth?.cancel()}
+function speak(t,done){
+ hush();const id=speakId;if(!synth){done();return}
+ const u=new SpeechSynthesisUtterance(t.slice(0,600));u.lang='ru-RU';u.pitch=.85;
+ const v=synth.getVoices();const m=v.find(x=>/yuri|юрий/i.test(x.name))||v.find(x=>x.lang.startsWith('ru'));if(m)u.voice=m;
+ let over=false,quiet=0;
+ const end=()=>{if(over)return;over=true;clearInterval(timer);if(id===speakId)done()};
+ const timer=setInterval(()=>{if(id!==speakId){clearInterval(timer);return}quiet=synth.speaking?0:quiet+1;if(quiet>3)end()},500);
+ u.onend=end;u.onerror=end;state('talk');synth.speak(u);
+}
+function stopListening(){if(rec){rec.onend=rec.onresult=rec.onerror=null;try{rec.abort()}catch{}rec=null}}
+function voiceOff(){voice=false;stopListening();state('')}
+function listen(){
+ if(!voice||busy)return;stopListening();
+ const r=rec=new R();r.lang='ru-RU';r.interimResults=true;let heard='';
+ r.onresult=e=>{heard=Array.from(e.results).map(x=>x[0].transcript).join(' ').trim();$('q').value=heard};
+ r.onerror=e=>{if(e.error==='not-allowed'||e.error==='service-not-allowed'){voiceOff();show('assistant','iOS не дал доступ к микрофону. Коснитесь круга ещё раз.')}};
+ r.onend=()=>{rec=null;if(!voice)return;
+  if(heard){misses=0;$('q').value='';if(/^(джарвис[, ]*)?(стоп|хватит|замолчи|перестань|остановись)[.! ]*$/i.test(heard))voiceOff();else ask(heard)}
+  else if(++misses<3)setTimeout(listen,300);else voiceOff()};
+ try{r.start();state('listen')}catch{voiceOff()}
+}
+async function json(u){const c=new AbortController();const t=setTimeout(()=>c.abort(),7000);try{return await (await fetch(u,{signal:c.signal})).json()}finally{clearTimeout(t)}}
+function place(){return new Promise(res=>{const d={lat:41.31,lon:69.28,name:'Ташкент'};if(typeof navigator==='undefined'||!navigator.geolocation)return res(d);
+ navigator.geolocation.getCurrentPosition(p=>res({lat:p.coords.latitude,lon:p.coords.longitude,name:'ваше местоположение'}),()=>res(d),{timeout:5000,maximumAge:600000})})}
+async function live(q){
+ let out='';
+ if(/погод|температур|дожд|снег|зонт|на улице|холодно|жарко/i.test(q))try{const l=await place();
+  const w=await json(`https://api.open-meteo.com/v1/forecast?latitude=${l.lat}&longitude=${l.lon}&current=temperature_2m,apparent_temperature,precipitation,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&forecast_days=3&timezone=auto`);
+  if(!w.current)throw 0;out+=`\nПогода (Open-Meteo, ${l.name}; °C, км/ч, мм): сейчас ${JSON.stringify(w.current)}, по дням ${JSON.stringify(w.daily)}`}catch{out+='\nПогоду получить не удалось.'}
+ if(/курс|доллар|евро|рубл|сум|валют|тенге/i.test(q))try{const r=await json('https://open.er-api.com/v6/latest/USD');const x=r.rates;
+  if(!x)throw 0;out+=`\nКурсы за 1 USD (open.er-api.com, обновлено ${r.time_last_update_utc}): UZS ${x.UZS}, RUB ${x.RUB}, EUR ${x.EUR}, KZT ${x.KZT}`}catch{out+='\nКурсы получить не удалось.'}
+ return out;
+}
 function render(raw){
- let text=raw;const cuts=[];let page=null;
+ let text=raw;const cuts=[],links=[];let page=null;
+ text=text.replace(/<open url="([^"]+)">([\s\S]*?)<\/open>/g,(_,u,l)=>{if(/^(tel:|sms:|https:\/\/(music\.apple\.com|www\.youtube\.com|www\.google\.com|t\.me)\/)/.test(u))links.push([u,l.trim()]);return ''});
  text=text.replace(/<remember>([\s\S]*?)<\/remember>/g,(_,f)=>{store.set('mem',(store.get('mem','')+'\n'+f.trim()).trim());return ''});
  text=text.replace(/<shortcut name="([^"]+)">([\s\S]*?)<\/shortcut>/g,(_,n,i)=>{cuts.push([n,i.trim()]);return ''});
  text=text.replace(/```html\n([\s\S]*?)```/,(_,h)=>{page=h;return '[приложение ниже]'});
  text=text.trim()||'Готово, сэр.';
  const d=show('assistant',text);
  for(const [n,i] of cuts){const a=el('a','▶ Запустить «'+n+'»'+(i?': '+i:''),d);a.href='shortcuts://run-shortcut?name='+encodeURIComponent(n)+'&input=text&text='+encodeURIComponent(i)}
+ for(const [u,l] of links){const a=el('a','▶ '+l,d);a.href=u}
  if(page){const fr=el('iframe','',d);fr.sandbox='allow-scripts';fr.srcdoc=page;
   const b=el('button','Скачать файл',d);b.onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([page],{type:'text/html'}));a.download='app.html';a.click()}}
  return text;
@@ -65,37 +104,39 @@ function render(raw){
 async function ask(q){
  if(busy||!q.trim())return;
  const key=store.get('key','');
- if(!key){$('set').showModal();return}
- busy=true;$('core').className='busy';
+ if(!key){voiceOff();$('set').showModal();return}
+ hush();stopListening();busy=true;state('busy');
  show('user',q);history.push({role:'user',content:q});
- const system=`Ты Джарвис: вежливый, краткий, с лёгкой иронией помощник, обращаешься "сэр". Отвечай по-русски.
-Сейчас: ${new Date().toLocaleString('ru-RU')}. Интернет-поиска у тебя нет, не выдумывай свежие факты.
+ const system=`Ты Джарвис: вежливый, краткий, с лёгкой иронией помощник, обращаешься "сэр". Отвечай только на грамотном русском языке, не вставляй слова из других языков и другие алфавиты (кроме кода и названий).
+Сейчас: ${new Date().toLocaleString('ru-RU')}. Полного интернет-поиска у тебя нет, не выдумывай свежие факты. Ниже могут быть свежие данные о погоде и курсах, используй только их.${await live(q)}
+Чтобы дать кнопку действия, добавь <open url="ссылка">подпись</open>. Разрешено: tel:номер, sms:номер&body=текст, https://music.apple.com/search?term=запрос, https://www.youtube.com/results?search_query=запрос, https://www.google.com/search?q=запрос (для новостей и поиска), https://t.me/имя_пользователя. Параметры кодируй для URL. Номера не выдумывай.
 Память о пользователе:\n${store.get('mem','')}
 Чтобы запомнить факт, добавь <remember>факт</remember>.
 Доступные «Команды» iPhone: ${store.get('cuts','')||'нет'}. Чтобы предложить запуск, добавь <shortcut name="Название">входной текст</shortcut>. Пользователь запускает сам нажатием, не говори, что уже выполнено.
 Если просят сайт или приложение, дай один полный самодостаточный HTML в блоке \`\`\`html.`;
  try{
-  const r=await fetch('https://openrouter.ai/api/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
-   body:JSON.stringify({model:store.get('model','openrouter/free'),messages:[{role:'system',content:system},...history.slice(-12)]})});
-  const j=await r.json();
-  const a=j.choices?.[0]?.message?.content;
-  if(!a)throw new Error(r.status===429?'Лимит запросов исчерпан, сэр.':j.error?.message||'Пустой ответ, попробуйте ещё раз.');
+  const messages=[{role:'system',content:system},...history.slice(-12)];
+  const call=async()=>{
+   const r=await fetch('https://openrouter.ai/api/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},
+    body:JSON.stringify({model:store.get('model','openrouter/free'),temperature:.4,messages})});
+   const j=await r.json();const a=j.choices?.[0]?.message?.content;
+   if(!a)throw new Error(r.status===429?'Лимит запросов исчерпан, сэр.':j.error?.message||'Пустой ответ, попробуйте ещё раз.');
+   return a};
+  const foreign=t=>/[\u00C0-\u024F\u0590-\u06FF\u0900-\u0E7F\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]/.test(t.replace(/```[\s\S]*?```/g,''));
+  let a=await call();
+  if(foreign(a)){try{a=await call()}catch{}}
   history.push({role:'assistant',content:a});store.set('hist',JSON.stringify(history.slice(-20)));
-  speak(render(a).replace('[приложение ниже]',''));
- }catch(e){history.pop();show('assistant','Ошибка: '+e.message)}
- busy=false;$('core').className='';$('log').scrollTop=1e9;
+  const out=render(a).replace('[приложение ниже]','');busy=false;speak(out,()=>{state('');listen()});$('log').scrollTop=1e9;return;
+ }catch(e){history.pop();voice=false;show('assistant','Ошибка: '+e.message)}
+ busy=false;state('');$('log').scrollTop=1e9;
 }
 
 $('f').onsubmit=e=>{e.preventDefault();const q=$('q').value;$('q').value='';ask(q)};
 $('core').onclick=()=>{
- const R=window.SpeechRecognition||window.webkitSpeechRecognition;
  if(!R){show('assistant','Микрофон здесь недоступен. Используйте диктовку на клавиатуре.');$('q').focus();return}
- speechSynthesis?.speak(new SpeechSynthesisUtterance(''));
- const rec=new R();rec.lang='ru-RU';$('core').className='listen';
- rec.onresult=e=>ask(e.results[0][0].transcript);
- rec.onerror=()=>show('assistant','Не расслышал. Можно продиктовать через клавиатуру.');
- rec.onend=()=>{if(!busy)$('core').className=''};
- rec.start();
+ if(synth?.speaking){hush();voice=true;misses=0;listen();return}
+ if(voice){voiceOff();return}
+ synth?.speak(new SpeechSynthesisUtterance(''));voice=true;misses=0;listen();
 };
 const fields=['key','model','cuts','mem'];
 $('gear').onclick=()=>{for(const f of fields)$(f).value=store.get(f,f==='model'?'openrouter/free':'');$('set').showModal()};
